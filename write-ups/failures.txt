@@ -1,0 +1,74 @@
+FAILURES: What Did Not Work Well with LLM Support
+
+1. **Dataflow Analysis Integration**
+   - PRIMARY UNRESOLVED ISSUE: When a local variable is declared with @BitPattern type and later
+     used in a bitwise operation, the TreeAnnotator doesn't correctly see it as @BitPattern
+   - Example that FAILS:
+     ```java
+     @BitPattern long masked = bits & 0xFFFL;  // This works - masked is correctly @BitPattern
+     Double.longBitsToDouble(masked | 1L);      // This FAILS - masked | 1L inferred as @SignedPositive
+     ```
+   - Example that WORKS:
+     ```java
+     void test(@BitPattern long bits) {  // Parameter annotation
+       bits | 1L;  // Works correctly - result is @BitPattern
+     }
+     ```
+   - Root Cause: Dataflow analysis retrieves types for local variables differently than for
+     parameters, and our TreeAnnotator's type inference doesn't properly integrate with dataflow
+
+2. **Understanding Complex Type System Interactions**
+   - It took many iterations to understand the interaction between:
+     * TreeAnnotators
+     * PropagationTreeAnnotator
+     * Dataflow analysis
+     * addComputedTypeAnnotations
+   - The LLM initially didn't understand that PropagationTreeAnnotator runs before custom
+     TreeAnnotators in a ListTreeAnnotator, and that both annotators run
+   - Multiple failed attempts to fix the dataflow issue by:
+     * Reversing TreeAnnotator order (didn't help)
+     * Adding post-processing in addComputedTypeAnnotations (couldn't access dataflow-free types)
+     * Various other approaches
+
+3. **API Limitations Not Immediately Understood**
+   - There is no getAnnotatedType(Tree, boolean) method to get types without dataflow
+   - The iUseFlow parameter is internal to addComputedTypeAnnotations and can't be easily bypassed
+   - This limitation wasn't discovered until late in the debugging process
+
+4. **Test Environment Issues**
+   - Windows symlink handling caused issues with the all-systems test directory
+   - Had to work around this by testing with direct checker invocation instead of gradlew test
+   - This made the development/test cycle slightly more cumbersome
+
+5. **Incomplete Implementation**
+   - The current implementation has 12 errors on the test file instead of the expected 7
+   - 5 unexpected errors occur in the allowedUses() method due to the dataflow issue
+   - While the core functionality works (forbidding arithmetic, allowing bitwise operations),
+     the type inference for local variables in bitwise operations is incomplete
+
+6. **Time Investment vs. Returns**
+   - Spent significant time (many debugging iterations) trying to solve the dataflow integration
+   - This is a complex, framework-internal issue that may require deeper expertise in the
+     Checker Framework's internals than the LLM currently has
+   - May have been more efficient to ask for human expert guidance on dataflow integration earlier
+
+7. **Lack of Holistic Solution**
+   - The LLM attempted many tactical fixes without stepping back to consider alternative
+     architectural approaches
+   - Possible better approaches that weren't explored:
+     * Custom Transfer function to handle @BitPattern specially in dataflow
+     * Modifying how local variable types are stored/retrieved in the dataflow store
+     * Using QualifierPolymorphism differently
+     * Overriding different type factory methods
+
+8. **Documentation Gaps**
+   - While the LLM found PropagationTreeAnnotator examples, it didn't find clear documentation
+     on how to properly integrate custom type rules with dataflow analysis
+   - The Checker Framework developer manual doesn't have extensive examples of this specific issue
+
+SUMMARY:
+The implementation is approximately 70-80% complete. Core functionality works (validation rules,
+JDK annotations, parameter handling), but local variable type inference in bitwise operations
+needs additional work. The main issue is a deep integration problem with dataflow analysis that
+may require expert knowledge of the Checker Framework's internals to resolve completely.
+

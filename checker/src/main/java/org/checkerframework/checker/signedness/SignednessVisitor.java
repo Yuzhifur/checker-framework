@@ -6,9 +6,11 @@ import com.sun.source.tree.ExpressionTree;
 import com.sun.source.tree.MethodInvocationTree;
 import com.sun.source.tree.MethodTree;
 import com.sun.source.tree.Tree;
+import com.sun.source.tree.UnaryTree;
 import javax.lang.model.element.ExecutableElement;
 import org.checkerframework.checker.interning.InterningVisitor;
 import org.checkerframework.checker.interning.qual.EqualsMethod;
+import org.checkerframework.checker.signedness.qual.BitPattern;
 import org.checkerframework.checker.signedness.qual.PolySigned;
 import org.checkerframework.checker.signedness.qual.Signed;
 import org.checkerframework.checker.signedness.qual.Unsigned;
@@ -54,6 +56,16 @@ public class SignednessVisitor extends BaseTypeVisitor<SignednessAnnotatedTypeFa
   }
 
   /**
+   * Returns true if an annotated type is annotated as {@link BitPattern}
+   *
+   * @param type the annotated type to be checked
+   * @return true if the annotated type is annotated as {@link BitPattern}
+   */
+  private boolean hasBitPatternAnnotation(AnnotatedTypeMirror type) {
+    return type.hasPrimaryAnnotation(BitPattern.class);
+  }
+
+  /**
    * Enforces the following rules on binary operations involving Unsigned and Signed types:
    *
    * <ul>
@@ -82,7 +94,9 @@ public class SignednessVisitor extends BaseTypeVisitor<SignednessAnnotatedTypeFa
     switch (kind) {
       case DIVIDE:
       case REMAINDER:
-        if (hasUnsignedAnnotation(leftOpType)) {
+        if (hasBitPatternAnnotation(leftOpType) || hasBitPatternAnnotation(rightOpType)) {
+          checker.reportError(tree, "operation.bitpattern", leftOpType, rightOpType);
+        } else if (hasUnsignedAnnotation(leftOpType)) {
           checker.reportError(leftOp, "operation.unsignedlhs", kind, leftOpType, rightOpType);
         } else if (hasUnsignedAnnotation(rightOpType)) {
           checker.reportError(rightOp, "operation.unsignedrhs", kind, leftOpType, rightOpType);
@@ -112,7 +126,9 @@ public class SignednessVisitor extends BaseTypeVisitor<SignednessAnnotatedTypeFa
       case GREATER_THAN_EQUAL:
       case LESS_THAN:
       case LESS_THAN_EQUAL:
-        if (hasUnsignedAnnotation(leftOpType)) {
+        if (hasBitPatternAnnotation(leftOpType) || hasBitPatternAnnotation(rightOpType)) {
+          checker.reportError(tree, "operation.bitpattern", leftOpType, rightOpType);
+        } else if (hasUnsignedAnnotation(leftOpType)) {
           checker.reportError(leftOp, "comparison.unsignedlhs", leftOpType, rightOpType);
         } else if (hasUnsignedAnnotation(rightOpType)) {
           checker.reportError(rightOp, "comparison.unsignedrhs", leftOpType, rightOpType);
@@ -135,7 +151,11 @@ public class SignednessVisitor extends BaseTypeVisitor<SignednessAnnotatedTypeFa
 
       case PLUS:
         if (TreeUtils.isStringConcatenation(tree)) {
-          if (!typeHierarchy.isSubtypeShallowEffective(leftOpType, atypeFactory.SIGNED)) {
+          if (hasBitPatternAnnotation(leftOpType)) {
+            checker.reportError(leftOp, "bitpattern.concat");
+          } else if (hasBitPatternAnnotation(rightOpType)) {
+            checker.reportError(rightOp, "bitpattern.concat");
+          } else if (!typeHierarchy.isSubtypeShallowEffective(leftOpType, atypeFactory.SIGNED)) {
             checker.reportError(leftOp, "unsigned.concat");
           } else if (!typeHierarchy.isSubtypeShallowEffective(rightOpType, atypeFactory.SIGNED)) {
             checker.reportError(rightOp, "unsigned.concat");
@@ -145,7 +165,14 @@ public class SignednessVisitor extends BaseTypeVisitor<SignednessAnnotatedTypeFa
       // Other plus binary trees should be handled in the default case.
       // fall through
       default:
-        if (leftOpType.hasPrimaryAnnotation(Unsigned.class)
+        // Check for @BitPattern in arithmetic operations (PLUS, MINUS, MULTIPLY, etc.)
+        // Bitwise operations (AND, OR, XOR) are allowed, so we don't check for those
+        if (kind != Tree.Kind.AND
+            && kind != Tree.Kind.OR
+            && kind != Tree.Kind.XOR
+            && (hasBitPatternAnnotation(leftOpType) || hasBitPatternAnnotation(rightOpType))) {
+          checker.reportError(tree, "operation.bitpattern", leftOpType, rightOpType);
+        } else if (leftOpType.hasPrimaryAnnotation(Unsigned.class)
             && rightOpType.hasPrimaryAnnotation(Signed.class)) {
           checker.reportError(tree, "operation.mixed.unsignedlhs", kind, leftOpType, rightOpType);
         } else if (leftOpType.hasPrimaryAnnotation(Signed.class)
@@ -256,7 +283,9 @@ public class SignednessVisitor extends BaseTypeVisitor<SignednessAnnotatedTypeFa
     switch (kind) {
       case DIVIDE_ASSIGNMENT:
       case REMAINDER_ASSIGNMENT:
-        if (hasUnsignedAnnotation(varType)) {
+        if (hasBitPatternAnnotation(varType) || hasBitPatternAnnotation(exprType)) {
+          checker.reportError(tree, "compound.assignment.bitpattern", varType, exprType);
+        } else if (hasUnsignedAnnotation(varType)) {
           checker.reportError(
               var,
               "compound.assignment.unsigned.variable",
@@ -300,7 +329,9 @@ public class SignednessVisitor extends BaseTypeVisitor<SignednessAnnotatedTypeFa
 
       case PLUS_ASSIGNMENT:
         if (TreeUtils.isStringCompoundConcatenation(tree)) {
-          if (!typeHierarchy.isSubtypeShallowEffective(exprType, atypeFactory.SIGNED)) {
+          if (hasBitPatternAnnotation(exprType)) {
+            checker.reportError(tree.getExpression(), "bitpattern.concat");
+          } else if (!typeHierarchy.isSubtypeShallowEffective(exprType, atypeFactory.SIGNED)) {
             checker.reportError(tree.getExpression(), "unsigned.concat");
           }
           break;
@@ -308,7 +339,14 @@ public class SignednessVisitor extends BaseTypeVisitor<SignednessAnnotatedTypeFa
       // Other plus binary trees should be handled in the default case.
       // fall through
       default:
-        if (varType.hasPrimaryAnnotation(Unsigned.class)
+        // Check for @BitPattern in arithmetic compound assignments (PLUS, MINUS, MULTIPLY, etc.)
+        // Bitwise assignments (AND, OR, XOR) are allowed, so we don't check for those
+        if (kind != Tree.Kind.AND_ASSIGNMENT
+            && kind != Tree.Kind.OR_ASSIGNMENT
+            && kind != Tree.Kind.XOR_ASSIGNMENT
+            && (hasBitPatternAnnotation(varType) || hasBitPatternAnnotation(exprType))) {
+          checker.reportError(tree, "compound.assignment.bitpattern", varType, exprType);
+        } else if (varType.hasPrimaryAnnotation(Unsigned.class)
             && exprType.hasPrimaryAnnotation(Signed.class)) {
           checker.reportError(
               expr,
@@ -328,6 +366,45 @@ public class SignednessVisitor extends BaseTypeVisitor<SignednessAnnotatedTypeFa
         break;
     }
     return super.visitCompoundAssignment(tree, p);
+  }
+
+  /**
+   * Enforces rules on unary operations involving BitPattern types:
+   *
+   * <ul>
+   *   <li>Do not allow unary increment/decrement {@literal {++, --}} on BitPattern types.
+   *   <li>Do not allow unary minus/plus {@literal {-, +}} on BitPattern types.
+   *   <li>Allow bitwise complement {@literal {~}} on BitPattern types.
+   *   <li>Allow logical complement {@literal {!}} (doesn't apply to integral types anyway).
+   * </ul>
+   */
+  @Override
+  public Void visitUnary(UnaryTree tree, Void p) {
+    Tree.Kind kind = tree.getKind();
+
+    // Only check unary operations that could apply to @BitPattern values
+    switch (kind) {
+      case PREFIX_INCREMENT:
+      case PREFIX_DECREMENT:
+      case POSTFIX_INCREMENT:
+      case POSTFIX_DECREMENT:
+      case UNARY_MINUS:
+      case UNARY_PLUS:
+        AnnotatedTypeMirror argType = atypeFactory.getAnnotatedType(tree.getExpression());
+        if (hasBitPatternAnnotation(argType)) {
+          checker.reportError(tree, "unary.bitpattern");
+        }
+        break;
+      case BITWISE_COMPLEMENT:
+      case LOGICAL_COMPLEMENT:
+        // These are allowed on @BitPattern
+        break;
+      default:
+        // Other unary operations
+        break;
+    }
+
+    return super.visitUnary(tree, p);
   }
 
   @Override

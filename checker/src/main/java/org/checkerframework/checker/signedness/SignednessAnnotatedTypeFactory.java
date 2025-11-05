@@ -16,6 +16,7 @@ import javax.lang.model.element.Element;
 import javax.lang.model.type.TypeKind;
 import javax.lang.model.type.TypeMirror;
 import org.checkerframework.checker.nullness.qual.Nullable;
+import org.checkerframework.checker.signedness.qual.BitPattern;
 import org.checkerframework.checker.signedness.qual.PolySigned;
 import org.checkerframework.checker.signedness.qual.Signed;
 import org.checkerframework.checker.signedness.qual.SignedPositive;
@@ -75,6 +76,10 @@ public class SignednessAnnotatedTypeFactory extends BaseAnnotatedTypeFactory {
   /** The @PolySigned annotation. */
   protected final AnnotationMirror POLY_SIGNED =
       AnnotationBuilder.fromClass(elements, PolySigned.class);
+
+  /** The @BitPattern annotation. */
+  protected final AnnotationMirror BIT_PATTERN =
+      AnnotationBuilder.fromClass(elements, BitPattern.class);
 
   /** The @NonNegative annotation of the Index Checker, as represented by the Value Checker. */
   private final AnnotationMirror INT_RANGE_FROM_NON_NEGATIVE =
@@ -261,7 +266,34 @@ public class SignednessAnnotatedTypeFactory extends BaseAnnotatedTypeFactory {
 
   @Override
   protected TreeAnnotator createTreeAnnotator() {
-    return new ListTreeAnnotator(new SignednessTreeAnnotator(this), super.createTreeAnnotator());
+    return new ListTreeAnnotator(
+        new SignednessPropagationTreeAnnotator(this), new SignednessTreeAnnotator(this));
+  }
+
+  /**
+   * A custom PropagationTreeAnnotator that disables default LUB computation for binary operations
+   * and compound assignments. This allows SignednessTreeAnnotator to fully control type inference
+   * for operations involving @BitPattern types.
+   */
+  private static class SignednessPropagationTreeAnnotator extends PropagationTreeAnnotator {
+
+    public SignednessPropagationTreeAnnotator(AnnotatedTypeFactory atypeFactory) {
+      super(atypeFactory);
+    }
+
+    @Override
+    public Void visitBinary(BinaryTree tree, AnnotatedTypeMirror type) {
+      // Disable default LUB propagation for binary operations
+      // SignednessTreeAnnotator will handle all type inference
+      return null;
+    }
+
+    @Override
+    public Void visitCompoundAssignment(CompoundAssignmentTree tree, AnnotatedTypeMirror type) {
+      // Disable default LUB propagation for compound assignments
+      // SignednessTreeAnnotator will handle all type inference
+      return null;
+    }
   }
 
   @Override
@@ -292,22 +324,53 @@ public class SignednessAnnotatedTypeFactory extends BaseAnnotatedTypeFactory {
 
     @Override
     public Void visitBinary(BinaryTree tree, AnnotatedTypeMirror type) {
+      AnnotatedTypeMirror leftType = atypeFactory.getAnnotatedType(tree.getLeftOperand());
+      AnnotatedTypeMirror rightType = atypeFactory.getAnnotatedType(tree.getRightOperand());
+      boolean leftIsBitPattern = leftType.hasPrimaryAnnotation(BitPattern.class);
+      boolean rightIsBitPattern = rightType.hasPrimaryAnnotation(BitPattern.class);
+
       switch (tree.getKind()) {
         case LEFT_SHIFT:
         case RIGHT_SHIFT:
         case UNSIGNED_RIGHT_SHIFT:
-          TreePath path = getPath(tree);
-          if (path != null
-              && (SignednessShifts.isMaskedShiftEitherSignedness(tree, path)
-                  || SignednessShifts.isCastedShiftEitherSignedness(tree, path))) {
-            type.replaceAnnotation(SIGNED_POSITIVE);
+          // For shifts, if left operand is @BitPattern, result is @BitPattern
+          if (leftIsBitPattern) {
+            type.replaceAnnotation(BIT_PATTERN);
           } else {
-            AnnotatedTypeMirror lht = getAnnotatedType(tree.getLeftOperand());
-            type.replaceAnnotations(lht.getPrimaryAnnotations());
+            TreePath path = getPath(tree);
+            if (path != null
+                && (SignednessShifts.isMaskedShiftEitherSignedness(tree, path)
+                    || SignednessShifts.isCastedShiftEitherSignedness(tree, path))) {
+              type.replaceAnnotation(SIGNED_POSITIVE);
+            } else {
+              type.replaceAnnotations(leftType.getPrimaryAnnotations());
+            }
+          }
+          break;
+        case AND:
+        case OR:
+        case XOR:
+          // For bitwise operations, if either operand is @BitPattern, result is @BitPattern
+          if (leftIsBitPattern || rightIsBitPattern) {
+            type.replaceAnnotation(BIT_PATTERN);
+          } else {
+            // For non-@BitPattern operands, use LUB of the two operands
+            type.replaceAnnotations(
+                qualHierarchy.leastUpperBoundsShallow(
+                    leftType.getEffectiveAnnotations(),
+                    leftType.getUnderlyingType(),
+                    rightType.getEffectiveAnnotations(),
+                    rightType.getUnderlyingType()));
           }
           break;
         default:
-          // Do nothing
+          // For all other binary operations, use LUB of the two operands
+          type.replaceAnnotations(
+              qualHierarchy.leastUpperBoundsShallow(
+                  leftType.getEffectiveAnnotations(),
+                  leftType.getUnderlyingType(),
+                  rightType.getEffectiveAnnotations(),
+                  rightType.getUnderlyingType()));
       }
       return null;
     }
